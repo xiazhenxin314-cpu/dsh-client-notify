@@ -7,3 +7,4 @@ dist/
 
 # 编辑器备份不入库
 *.bak
+lib.bak-*/
