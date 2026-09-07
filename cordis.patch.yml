@@ -1,0 +1,6 @@
+# @xiaoxia/dsh-client-notify 的 bundle patch（本插件的唯一挂载声明）。
+# 由 package.json > dsh.bundle.patch 引用，随 dsh plugin add 进入 dsh.profile.bundles。
+# 注意：请勿再在 profile 用户层 cordis.patch.yml 手工 insert 本插件（防双挂载，见 pitfall.md §2.2）。
+- insert:
+    - id: xiaoxia-client-notify
+      name: '@xiaoxia/dsh-client-notify'
