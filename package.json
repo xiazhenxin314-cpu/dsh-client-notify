@@ -15,6 +15,10 @@
       "patch": "./cordis.patch.yml"
     },
     "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-session"
+      ],
       "platform": "web"
     }
   },
@@ -29,6 +33,7 @@
   "license": "MIT",
   "dependencies": {},
   "peerDependencies": {
+    "@deepseek-ai/dsh-client-ui-session": "*",
     "@deepseek-ai/dsh-client-runtime": "*"
   },
   "devDependencies": {

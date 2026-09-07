@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { inject } from '../src/client/index.ts'
 import {
   deriveFaviconState,
   pendingInteractionLabel,
@@ -8,6 +9,12 @@ import {
   truncatePreview,
   type SessionListView,
 } from '../src/client/state-machine.ts'
+
+describe('client dependency contract', () => {
+  it('waits for the ui-session pending-interaction service', () => {
+    expect(inject).toEqual(['sessions', 'uiSession'])
+  })
+})
 
 const view = (partial: Partial<SessionListView>): SessionListView => ({
   ids: partial.ids ?? [],

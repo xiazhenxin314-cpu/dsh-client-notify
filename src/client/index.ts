@@ -29,15 +29,19 @@ import {
   type SessionEventSourceLike,
 } from './state-machine.ts'
 
-/** Required services (cordis fiber inject). `sessions` is the only hard one. */
-export const inject = ['sessions']
+/** Required services (cordis fiber inject). */
+export const inject = ['sessions', 'uiSession']
 
 const TAG = 'xiaoxia-client-notify: reconcile'
 
-/** Structural view of the ui-session pending map (optional surface). */
+/** Structural view of the ui-session pending map. */
 interface PendingMapLike {
   getSnapshot(): ReadonlyMap<string, unknown>
   subscribe(listener: () => void): () => void
+}
+
+interface UiSessionLike {
+  pendingInteractions?: PendingMapLike
 }
 
 function silentPendingMap(): PendingMapLike {
@@ -75,15 +79,14 @@ function responseOf(ctx: ClientContext, sessionId: string): string {
 }
 
 /**
- * Read the ui-session pending map without hard-failing on its absence.
- * Soft-read via ctx.get: bare `ctx.uiSession` property access on the cordis
- * context throws "without inject" when the service is not injected.
+ * Read the injected ui-session pending map. The narrow fallback keeps a
+ * malformed/legacy assembly from taking down the page, while the hard
+ * `uiSession` dependency above prevents the normal startup race that used to
+ * permanently bind this plugin to an empty silent map.
  */
 function pendingMapOf(ctx: ClientContext): PendingMapLike {
   try {
-    const uiSession = (ctx as unknown as { get?: (name: string) => unknown }).get?.('uiSession') as
-      | { pendingInteractions?: PendingMapLike }
-      | undefined
+    const uiSession = (ctx as unknown as { uiSession?: UiSessionLike }).uiSession
     return uiSession?.pendingInteractions ?? silentPendingMap()
   } catch {
     return silentPendingMap()
