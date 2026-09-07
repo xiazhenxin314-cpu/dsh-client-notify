@@ -168,7 +168,7 @@ export function apply(ctx: ClientContext): void {
     const schedule = (): void => {
       if (scheduled) return
       scheduled = true
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(reconcile)
+      if (typeof queueMicrotask === 'function') queueMicrotask(reconcile)
       else setTimeout(reconcile, 0)
     }
 
