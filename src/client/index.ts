@@ -147,7 +147,7 @@ export function apply(ctx: ClientContext): void {
           ? `${event.displayTitle}\n${preview}`
           : event.displayTitle
         pushNotification(
-          `dsh-notify-done-${event.sessionId}`,
+          `dsh-notify-done-${event.sessionId}-${event.sequence}`,
           '深度求索完成',
           body,
         )

@@ -29,13 +29,25 @@ describe('RunningTracker', () => {
     const summary = (running: boolean) => ({ id: 'a', displayTitle: 'Alpha', running })
     expect(tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)).toEqual([])
     expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)).toEqual([
-      { sessionId: 'a', displayTitle: 'Alpha' },
+      { sessionId: 'a', displayTitle: 'Alpha', sequence: 1 },
     ])
     expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)).toEqual([])
     expect(tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)).toEqual([])
     expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)).toEqual([
-      { sessionId: 'a', displayTitle: 'Alpha' },
+      { sessionId: 'a', displayTitle: 'Alpha', sequence: 2 },
     ])
+  })
+
+  it('assigns a new completion sequence to each completed run', () => {
+    const tracker = new RunningTracker()
+    const summary = (running: boolean) => ({ id: 'a', displayTitle: 'Alpha', running })
+    tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)
+    const first = tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)
+    tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)
+    const second = tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)
+    expect(first[0]?.sequence).toBe(1)
+    expect(second[0]?.sequence).toBe(2)
+    expect(first[0]?.sequence).not.toBe(second[0]?.sequence)
   })
 
   it('excludes subagent completion events', () => {

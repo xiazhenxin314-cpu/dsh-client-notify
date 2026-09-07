@@ -31,6 +31,8 @@ export interface SessionEventSourceLike {
 export interface RunFinishedEvent {
   readonly sessionId: string
   readonly displayTitle: string
+  /** Monotonic completion-edge id, unique for this tracker lifetime. */
+  readonly sequence: number
 }
 
 export type PendingInteractionKind = 'approval' | 'plan-review' | 'question' | 'other'
@@ -55,6 +57,7 @@ export type FaviconState = 'idle' | 'working' | 'blocked' | 'done'
  */
 export class RunningTracker {
   private readonly armed = new Map<string, boolean>()
+  private completionSequence = 0
   private currentSessionId: string | undefined
   private pendingDoneSessionId: string | undefined
 
@@ -86,12 +89,14 @@ export class RunningTracker {
 
       if (this.armed.get(id) !== true) continue
       this.armed.set(id, false)
+      const sequence = ++this.completionSequence
       if (summary.origin === 'subagent') continue
 
       if (id === sessions.current) this.pendingDoneSessionId = id
       events.push({
         sessionId: id,
         displayTitle: summary.displayTitle ?? id,
+        sequence,
       })
     }
 
