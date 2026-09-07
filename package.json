@@ -1,6 +1,6 @@
 {
   "name": "@xiaoxia/dsh-client-notify",
-  "description": "DSH web client plugin: desktop notifications (Web Notification API) when the model finishes a response or the user sends a message, plus a top-right working badge for the current session.",
+  "description": "DSH web client plugin: completion/blocking notifications and a four-state current-session favicon.",
   "version": "0.1.1",
   "private": true,
   "type": "module",

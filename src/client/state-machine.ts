@@ -1,0 +1,244 @@
+/**
+ * Pure state and event derivation for dsh-client-notify.
+ *
+ * The browser plugin deliberately keeps this module free of DOM and Cordis
+ * imports. Runtime objects are read through the small structural views below:
+ * the official client surface and the installed type package do not always
+ * advance in lockstep.
+ */
+
+/** Structural subset of a session-list row. */
+export interface SessionSummaryLike {
+  readonly id: string
+  readonly displayTitle?: string
+  readonly running?: boolean
+  readonly origin?: string
+}
+
+/** Minimal session-list snapshot consumed by the state machine. */
+export interface SessionListView {
+  readonly ids: readonly string[]
+  readonly byId: Readonly<Record<string, SessionSummaryLike>>
+  readonly current: string | undefined
+}
+
+/** A session event-window source as exposed by SessionBinding at runtime. */
+export interface SessionEventSourceLike {
+  getSnapshot(): { readonly entries?: readonly unknown[] }
+}
+
+/** A completed non-subagent run ready for a desktop notification. */
+export interface RunFinishedEvent {
+  readonly sessionId: string
+  readonly displayTitle: string
+}
+
+export type PendingInteractionKind = 'approval' | 'plan-review' | 'question' | 'other'
+
+export interface PendingInteractionEvent {
+  readonly sessionId: string
+  readonly displayTitle: string
+  readonly kind: PendingInteractionKind
+  /** Stable pending-item key, used to make the desktop notification tag. */
+  readonly key: string
+}
+
+/** Favicon states, ordered from least to most specific only for readability. */
+export type FaviconState = 'idle' | 'working' | 'blocked' | 'done'
+
+/**
+ * Track running edges and the current session's unacknowledged completion.
+ *
+ * A true→false edge is emitted once per run. Subagent rows are still armed so
+ * their lifecycle cannot leak into a later ordinary-session notification, but
+ * they never emit a finish event and never create the done favicon state.
+ */
+export class RunningTracker {
+  private readonly armed = new Map<string, boolean>()
+  private currentSessionId: string | undefined
+  private pendingDoneSessionId: string | undefined
+
+  get doneSessionId(): string | undefined {
+    return this.pendingDoneSessionId
+  }
+
+  update(
+    sessions: Pick<SessionListView, 'ids' | 'byId' | 'current'>,
+    _pending: ReadonlyMap<string, unknown> | undefined,
+  ): RunFinishedEvent[] {
+    if (sessions.current !== this.currentSessionId) {
+      this.currentSessionId = sessions.current
+      this.pendingDoneSessionId = undefined
+    }
+
+    const events: RunFinishedEvent[] = []
+    const seen = new Set<string>()
+    for (const id of sessions.ids) {
+      const summary = sessions.byId[id]
+      if (summary === undefined) continue
+      seen.add(id)
+
+      if (summary.running === true) {
+        this.armed.set(id, true)
+        if (id === sessions.current) this.pendingDoneSessionId = undefined
+        continue
+      }
+
+      if (this.armed.get(id) !== true) continue
+      this.armed.set(id, false)
+      if (summary.origin === 'subagent') continue
+
+      if (id === sessions.current) this.pendingDoneSessionId = id
+      events.push({
+        sessionId: id,
+        displayTitle: summary.displayTitle ?? id,
+      })
+    }
+
+    for (const id of [...this.armed.keys()]) {
+      if (!seen.has(id)) this.armed.delete(id)
+    }
+    return events
+  }
+
+  /** Clear the current session's done state after user interaction. */
+  clearDone(): boolean {
+    if (this.pendingDoneSessionId === undefined) return false
+    this.pendingDoneSessionId = undefined
+    return true
+  }
+}
+
+/**
+ * Emit one event when a session enters a new pending-interaction item.
+ *
+ * The initial snapshot is treated as the baseline so a page refresh does not
+ * repeat a prompt that the user has already seen. A changed pending key is a
+ * new question/approval and is surfaced again; removal arms the same session
+ * for a future pending item.
+ */
+export class PendingInteractionTracker {
+  private active = new Map<string, string>()
+  private initialized = false
+
+  update(
+    pending: ReadonlyMap<string, unknown> | undefined,
+    sessions: Pick<SessionListView, 'byId'>,
+  ): PendingInteractionEvent[] {
+    const next = new Map<string, { token: string, kind: PendingInteractionKind, key: string }>()
+    for (const [sessionId, value] of pending ?? []) {
+      const details = pendingDetails(value)
+      next.set(sessionId, details)
+    }
+
+    if (!this.initialized) {
+      this.active = new Map([...next].map(([id, details]) => [id, details.token]))
+      this.initialized = true
+      return []
+    }
+
+    const events: PendingInteractionEvent[] = []
+    for (const [sessionId, details] of next) {
+      if (this.active.get(sessionId) === details.token) continue
+      events.push({
+        sessionId,
+        displayTitle: sessions.byId[sessionId]?.displayTitle ?? sessionId,
+        kind: details.kind,
+        key: details.key,
+      })
+    }
+    this.active = new Map([...next].map(([id, details]) => [id, details.token]))
+    return events
+  }
+}
+
+/** Derive the current-session favicon with the product-defined precedence. */
+export function deriveFaviconState(
+  sessions: SessionListView,
+  pending: ReadonlyMap<string, unknown> | undefined,
+  doneSessionId: string | undefined,
+): FaviconState {
+  const current = sessions.current
+  if (current === undefined) return 'idle'
+  if (pending?.get(current) !== undefined) return 'blocked'
+  if (doneSessionId === current) return 'done'
+  if (sessions.byId[current]?.running === true) return 'working'
+  return 'idle'
+}
+
+/** Trim and cut a notification response preview to 80 characters. */
+export function truncatePreview(text: string): string {
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return ''
+  return trimmed.length > 80 ? `${trimmed.slice(0, 77)}...` : trimmed
+}
+
+export function pendingInteractionLabel(kind: PendingInteractionKind): string {
+  switch (kind) {
+    case 'approval': return '等待审批'
+    case 'plan-review': return '等待确认计划'
+    case 'question': return '等待回答问题'
+    default: return '等待你的操作'
+  }
+}
+
+/**
+ * Read the latest assistant text from a SessionBinding event source.
+ * Unknown entries, packed chunk rows, reasoning blocks, and malformed runtime
+ * shapes are ignored. A missing source therefore degrades to an empty summary.
+ */
+export function responseTextFromEventSource(source: SessionEventSourceLike | undefined): string {
+  if (source === undefined) return ''
+
+  let entries: readonly unknown[] | undefined
+  try {
+    entries = source.getSnapshot().entries
+  } catch {
+    return ''
+  }
+  if (!Array.isArray(entries)) return ''
+
+  let latest = ''
+  for (const entry of entries) {
+    const record = asRecord(entry)
+    const event = record?.type === 'event' ? asRecord(record.event) : undefined
+    if (event?.type !== 'assistant/message') continue
+    const data = asRecord(event.data)
+    const message = asRecord(data?.message)
+    const content = message?.content
+    if (!Array.isArray(content)) continue
+
+    const text = content
+      .map(block => {
+        const blockRecord = asRecord(block)
+        return blockRecord?.type === 'text' && typeof blockRecord.text === 'string'
+          ? blockRecord.text
+          : ''
+      })
+      .join('')
+    latest = text
+  }
+  return latest.trim()
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function pendingDetails(value: unknown): {
+  token: string
+  kind: PendingInteractionKind
+  key: string
+} {
+  const record = asRecord(value)
+  const kind = record?.kind === 'approval' || record?.kind === 'plan-review' || record?.kind === 'question'
+    ? record.kind
+    : 'other'
+  const rawKey = record?.key
+  const key = typeof rawKey === 'string' || typeof rawKey === 'number'
+    ? String(rawKey)
+    : kind
+  return { token: `${kind}:${key}`, kind, key }
+}
