@@ -19,10 +19,11 @@ import {
   pushNotification,
 } from './notify.ts'
 import {
+  CompletionDeduplicator,
   deriveFaviconState,
   pendingInteractionLabel,
   PendingInteractionTracker,
-  responseTextFromEventSource,
+  readResponseSummary,
   RunningTracker,
   truncatePreview,
   type SessionListView,
@@ -33,6 +34,15 @@ import {
 export const inject = ['sessions', 'uiSession']
 
 const TAG = 'xiaoxia-client-notify: reconcile'
+
+/**
+ * Delay between a completion edge and its notification. The session list and
+ * the event window travel on independent streams, so the final answer often
+ * lands a beat after the running edge; the wait lets the window catch up
+ * before the body is read. A second edge for the same run within the wait
+ * replaces the pending notification instead of doubling it.
+ */
+const COMPLETION_DEBOUNCE_MS = 400
 
 /** Structural view of the ui-session pending map. */
 interface PendingMapLike {
@@ -74,10 +84,6 @@ function pendingSnapshotOf(pending: PendingMapLike): ReadonlyMap<string, unknown
   }
 }
 
-function responseOf(ctx: ClientContext, sessionId: string): string {
-  return responseTextFromEventSource(eventSourceOf(ctx, sessionId))
-}
-
 /**
  * Read the injected ui-session pending map. The narrow fallback keeps a
  * malformed/legacy assembly from taking down the page, while the hard
@@ -103,36 +109,32 @@ export function apply(ctx: ClientContext): void {
     const offPreRequest = armPermissionPreRequest()
     const tracker = new RunningTracker()
     const pendingTracker = new PendingInteractionTracker()
+    const dedupe = new CompletionDeduplicator()
     const pending = pendingMapOf(ctx)
-    const responseCache = new Map<string, string>()
-    let offCurrentEventSource: (() => void) | undefined
-    let currentEventSourceId: string | undefined
+    const pendingCompletion = new Map<string, ReturnType<typeof setTimeout>>()
 
     const snapshot = (): SessionListView => (
       ctx.sessions.list.getSnapshot() as unknown as SessionListView
     )
 
-    const bindCurrentEventSource = (sessionId: string | undefined): void => {
-      if (sessionId === currentEventSourceId) return
-      offCurrentEventSource?.()
-      offCurrentEventSource = undefined
-      currentEventSourceId = sessionId
-      if (sessionId === undefined) return
-
-      const source = eventSourceOf(ctx, sessionId)
-      if (source === undefined) return
-      const refreshResponse = (): void => {
-        responseCache.set(sessionId, responseTextFromEventSource(source))
-      }
-      refreshResponse()
-      if (typeof source.subscribe === 'function') {
-        try {
-          offCurrentEventSource = source.subscribe(refreshResponse)
-        } catch {
-          // A binding may be torn down between lookup and subscription.
-          offCurrentEventSource = undefined
-        }
-      }
+    const notifyCompletion = (
+      sessionId: string,
+      displayTitle: string,
+      tag: string,
+    ): void => {
+      pendingCompletion.delete(sessionId)
+      const summary = readResponseSummary(eventSourceOf(ctx, sessionId))
+      // Identity: message seq when present, else the answer text. A missing
+      // key (window never opened) always notifies, title-only.
+      const key = summary.messageSeq !== undefined
+        ? `seq:${summary.messageSeq}`
+        : summary.text !== '' ? `text:${summary.text}` : undefined
+      if (!dedupe.shouldNotify(sessionId, key)) return
+      const preview = truncatePreview(summary.text)
+      const body = preview.length > 0
+        ? `${displayTitle}\n${preview}`
+        : displayTitle
+      pushNotification(tag, '深度求索完成', body)
     }
 
     let scheduled = false
@@ -142,18 +144,11 @@ export function apply(ctx: ClientContext): void {
       const pendingSnapshot = pendingSnapshotOf(pending)
 
       for (const event of tracker.update(view, pendingSnapshot)) {
-        const response = responseCache.has(event.sessionId)
-          ? responseCache.get(event.sessionId) ?? ''
-          : responseOf(ctx, event.sessionId)
-        const preview = truncatePreview(response)
-        const body = preview.length > 0
-          ? `${event.displayTitle}\n${preview}`
-          : event.displayTitle
-        pushNotification(
-          `dsh-notify-done-${event.sessionId}-${event.sequence}`,
-          '深度求索完成',
-          body,
-        )
+        const existing = pendingCompletion.get(event.sessionId)
+        if (existing !== undefined) clearTimeout(existing)
+        pendingCompletion.set(event.sessionId, setTimeout((): void => {
+          notifyCompletion(event.sessionId, event.displayTitle, `dsh-notify-done-${event.sessionId}-${event.sequence}`)
+        }, COMPLETION_DEBOUNCE_MS))
       }
 
       for (const event of pendingTracker.update(pendingSnapshot, view)) {
@@ -165,7 +160,6 @@ export function apply(ctx: ClientContext): void {
       }
 
       favicon.setState(deriveFaviconState(view, pendingSnapshot, tracker.doneSessionId))
-      bindCurrentEventSource(view.current)
     }
 
     const schedule = (): void => {
@@ -192,7 +186,8 @@ export function apply(ctx: ClientContext): void {
     return () => {
       offSessions()
       offPending()
-      offCurrentEventSource?.()
+      for (const handle of pendingCompletion.values()) clearTimeout(handle)
+      pendingCompletion.clear()
       if (typeof document !== 'undefined') {
         document.removeEventListener('pointerdown', clearDoneOnInteraction, true)
         document.removeEventListener('keydown', clearDoneOnInteraction, true)

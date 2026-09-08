@@ -115,6 +115,28 @@ export class RunningTracker {
 }
 
 /**
+ * Suppress a repeated completion notification whose answer is unchanged.
+ *
+ * A session's running false edge can fire twice for one answer (list re-sync
+ * flaps, companion maintenance/compaction bookkeeping after the real turn).
+ * Such repeat edges carry no new assistant message, so the per-session
+ * identity key recorded at the previous notification matches and the
+ * duplicate stays silent. A missing key (event window absent or empty) always
+ * notifies, preserving the title-only behavior for sessions whose window was
+ * never opened.
+ */
+export class CompletionDeduplicator {
+  private readonly lastKey = new Map<string, string>()
+
+  shouldNotify(sessionId: string, key: string | undefined): boolean {
+    if (key === undefined) return true
+    const duplicate = this.lastKey.get(sessionId) === key
+    this.lastKey.set(sessionId, key)
+    return !duplicate
+  }
+}
+
+/**
  * Emit one event when a session enters a new pending-interaction item.
  *
  * The initial snapshot is treated as the baseline so a page refresh does not
@@ -187,43 +209,103 @@ export function pendingInteractionLabel(kind: PendingInteractionKind): string {
   }
 }
 
+/** Latest assistant answer readable from a session event window. */
+export interface ResponseSummary {
+  /** Text of the most recent assistant answer (message body or text run). */
+  readonly text: string
+  /** Seq of the latest complete `assistant/message` event, when one is present. */
+  readonly messageSeq: number | undefined
+}
+
 /**
- * Read the latest assistant text from a SessionBinding event source.
- * Unknown entries, packed chunk rows, reasoning blocks, and malformed runtime
- * shapes are ignored. A missing source therefore degrades to an empty summary.
+ * Read the latest assistant answer from a SessionBinding event source.
+ *
+ * One pass over the window entries, recognizing every shape the official wire
+ * carries (mirrors the trajectory assembly's fallback state): complete
+ * `assistant/message` events, packed `chunkrow/text-chunks` history rows, and
+ * live `assistant/chunk` text-delta events. Reasoning and tool-call content
+ * never becomes the summary text. A turn whose final message has not landed
+ * yet degrades to its streaming text run instead of the previous turn's
+ * answer. Malformed runtime shapes are ignored; a missing source degrades to
+ * an empty summary.
  */
-export function responseTextFromEventSource(source: SessionEventSourceLike | undefined): string {
-  if (source === undefined) return ''
+export function readResponseSummary(source: SessionEventSourceLike | undefined): ResponseSummary {
+  if (source === undefined) return { text: '', messageSeq: undefined }
 
   let entries: readonly unknown[] | undefined
   try {
     entries = source.getSnapshot().entries
   } catch {
-    return ''
+    return { text: '', messageSeq: undefined }
   }
-  if (!Array.isArray(entries)) return ''
+  if (!Array.isArray(entries)) return { text: '', messageSeq: undefined }
 
   let latest = ''
+  let messageSeq: number | undefined
+  let runKey: string | undefined
+  let runText = ''
   for (const entry of entries) {
     const record = asRecord(entry)
-    const event = record?.type === 'event' ? asRecord(record.event) : undefined
-    if (event?.type !== 'assistant/message') continue
-    const data = asRecord(event.data)
-    const message = asRecord(data?.message)
-    const content = message?.content
-    if (!Array.isArray(content)) continue
+    const event = asRecord(record?.event)
+    if (event === undefined) continue
 
-    const text = content
-      .map(block => {
-        const blockRecord = asRecord(block)
-        return blockRecord?.type === 'text' && typeof blockRecord.text === 'string'
-          ? blockRecord.text
-          : ''
-      })
-      .join('')
-    latest = text
+    if (event.type === 'assistant/message') {
+      const data = asRecord(event.data)
+      const message = asRecord(data?.message)
+      const content = message?.content
+      if (Array.isArray(content)) {
+        const text = content
+          .map(block => {
+            const blockRecord = asRecord(block)
+            return blockRecord?.type === 'text' && typeof blockRecord.text === 'string'
+              ? blockRecord.text
+              : ''
+          })
+          .join('')
+        if (text.trim() !== '') latest = text
+        const seq = event.seq
+        if (typeof seq === 'number' && Number.isSafeInteger(seq)) messageSeq = seq
+      }
+      runKey = undefined
+      continue
+    }
+
+    if (event.type === 'chunkrow/text-chunks') {
+      const data = asRecord(event.data)
+      const texts = data?.texts
+      if (Array.isArray(texts)) {
+        const text = texts.map(fragment => typeof fragment === 'string' ? fragment : '').join('')
+        if (text.trim() !== '') latest = text
+      }
+      runKey = undefined
+      continue
+    }
+
+    if (event.type === 'assistant/chunk') {
+      const data = asRecord(event.data)
+      const chunk = asRecord(data?.chunk)
+      if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
+        const key = `${data?.turn}|${data?.step}|${chunk.index}`
+        if (key !== runKey) {
+          runKey = key
+          runText = ''
+        }
+        runText += chunk.text
+        if (runText.trim() !== '') latest = runText
+      } else {
+        runKey = undefined
+      }
+      continue
+    }
+
+    runKey = undefined
   }
-  return latest.trim()
+  return { text: latest.trim(), messageSeq }
+}
+
+/** Text-only view of {@link readResponseSummary}. */
+export function responseTextFromEventSource(source: SessionEventSourceLike | undefined): string {
+  return readResponseSummary(source).text
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

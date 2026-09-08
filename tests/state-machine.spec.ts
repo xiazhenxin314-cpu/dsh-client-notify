@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { inject } from '../src/client/index.ts'
 import {
+  CompletionDeduplicator,
   deriveFaviconState,
   pendingInteractionLabel,
   PendingInteractionTracker,
+  readResponseSummary,
   responseTextFromEventSource,
   RunningTracker,
   truncatePreview,
@@ -205,5 +207,121 @@ describe('responseTextFromEventSource', () => {
   it('degrades safely when the event source is absent or malformed', () => {
     expect(responseTextFromEventSource(undefined)).toBe('')
     expect(responseTextFromEventSource({ getSnapshot: () => ({ entries: null as unknown as readonly unknown[] }) })).toBe('')
+  })
+})
+
+describe('readResponseSummary', () => {
+  const messageEvent = (seq: number, text: string) => ({
+    type: 'event',
+    event: {
+      type: 'assistant/message',
+      seq,
+      data: { message: { content: [{ type: 'text', text }] } },
+    },
+  })
+  const textChunkEvent = (turn: number, step: number, index: number, text: string) => ({
+    type: 'event',
+    event: {
+      type: 'assistant/chunk',
+      seq: 0,
+      data: { turn, step, chunk: { type: 'text-delta', index, text } },
+    },
+  })
+  const packedTextRow = (texts: string[]) => ({
+    type: 'chunks',
+    event: { type: 'chunkrow/text-chunks', seq: 0, data: { texts } },
+  })
+
+  it('reports the latest complete message text and its seq', () => {
+    const source = {
+      getSnapshot: () => ({ entries: [messageEvent(5, 'earlier'), messageEvent(9, ' final ')] }),
+    }
+    expect(readResponseSummary(source)).toEqual({ text: 'final', messageSeq: 9 })
+  })
+
+  it('reconstructs packed chunkrow/text-chunks rows for the summary', () => {
+    const source = {
+      getSnapshot: () => ({ entries: [
+        packedTextRow(['你好', '，', '世界']),
+        { type: 'chunks', event: { type: 'chunkrow/reasoning-chunks', seq: 1, data: { texts: ['private'] } } },
+      ] }),
+    }
+    expect(readResponseSummary(source)).toEqual({ text: '你好，世界', messageSeq: undefined })
+  })
+
+  it('accumulates live text-delta runs and restarts at a new turn/step/index', () => {
+    const source = {
+      getSnapshot: () => ({ entries: [
+        textChunkEvent(1, 1, 0, 'Hel'),
+        textChunkEvent(1, 1, 0, 'lo'),
+        { type: 'event', event: { type: 'assistant/chunk', seq: 0, data: { turn: 1, step: 1, chunk: { type: 'tool-call-delta', index: 1, id: 't1', argumentsDelta: '{}' } } } },
+        textChunkEvent(1, 2, 0, ' next'),
+      ] }),
+    }
+    expect(readResponseSummary(source)).toEqual({ text: 'next', messageSeq: undefined })
+  })
+
+  it('keeps the streaming run when the final message has not landed yet', () => {
+    const source = {
+      getSnapshot: () => ({ entries: [
+        messageEvent(5, 'previous step'),
+        packedTextRow(['答案', '片段']),
+      ] }),
+    }
+    expect(readResponseSummary(source)).toEqual({ text: '答案片段', messageSeq: 5 })
+  })
+
+  it('prefers the complete message over earlier packed rows', () => {
+    const source = {
+      getSnapshot: () => ({ entries: [
+        packedTextRow(['stale']),
+        messageEvent(7, 'final answer'),
+      ] }),
+    }
+    expect(readResponseSummary(source)).toEqual({ text: 'final answer', messageSeq: 7 })
+  })
+
+  it('keeps the previous answer when a step streams no visible text', () => {
+    const source = {
+      getSnapshot: () => ({ entries: [
+        messageEvent(3, 'kept'),
+        { type: 'event', event: { type: 'assistant/message', seq: 4, data: { message: { content: [{ type: 'tool-call', id: 't1', name: 'tool' }] } } } },
+      ] }),
+    }
+    expect(readResponseSummary(source)).toEqual({ text: 'kept', messageSeq: 4 })
+  })
+
+  it('degrades to an empty summary for missing or malformed sources', () => {
+    expect(readResponseSummary(undefined)).toEqual({ text: '', messageSeq: undefined })
+    expect(readResponseSummary({ getSnapshot: () => ({}) })).toEqual({ text: '', messageSeq: undefined })
+    expect(readResponseSummary({
+      getSnapshot: () => ({ entries: ['noise', null, { type: 'event' }] as readonly unknown[] }),
+    })).toEqual({ text: '', messageSeq: undefined })
+  })
+})
+
+describe('CompletionDeduplicator', () => {
+  it('notifies once per answer identity and again for a new answer', () => {
+    const dedupe = new CompletionDeduplicator()
+    expect(dedupe.shouldNotify('a', 'seq:5')).toBe(true)
+    expect(dedupe.shouldNotify('a', 'seq:5')).toBe(false)
+    expect(dedupe.shouldNotify('a', 'seq:6')).toBe(true)
+    expect(dedupe.shouldNotify('a', 'seq:6')).toBe(false)
+  })
+
+  it('falls back to text identity and always passes when unreadable', () => {
+    const dedupe = new CompletionDeduplicator()
+    expect(dedupe.shouldNotify('a', 'text:你好')).toBe(true)
+    expect(dedupe.shouldNotify('a', 'text:你好')).toBe(false)
+    expect(dedupe.shouldNotify('a', undefined)).toBe(true)
+    expect(dedupe.shouldNotify('a', undefined)).toBe(true)
+  })
+
+  it('tracks sessions independently', () => {
+    const dedupe = new CompletionDeduplicator()
+    expect(dedupe.shouldNotify('a', 'seq:1')).toBe(true)
+    expect(dedupe.shouldNotify('b', 'seq:1')).toBe(true)
+    expect(dedupe.shouldNotify('a', 'seq:1')).toBe(false)
+    expect(dedupe.shouldNotify('b', 'seq:1')).toBe(false)
   })
 })
