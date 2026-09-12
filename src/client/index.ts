@@ -143,7 +143,7 @@ export function apply(ctx: ClientContext): void {
       const view = snapshot()
       const pendingSnapshot = pendingSnapshotOf(pending)
 
-      for (const event of tracker.update(view, pendingSnapshot)) {
+      for (const event of tracker.update(view)) {
         const existing = pendingCompletion.get(event.sessionId)
         if (existing !== undefined) clearTimeout(existing)
         pendingCompletion.set(event.sessionId, setTimeout((): void => {

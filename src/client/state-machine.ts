@@ -65,10 +65,7 @@ export class RunningTracker {
     return this.pendingDoneSessionId
   }
 
-  update(
-    sessions: Pick<SessionListView, 'ids' | 'byId' | 'current'>,
-    _pending: ReadonlyMap<string, unknown> | undefined,
-  ): RunFinishedEvent[] {
+  update(sessions: Pick<SessionListView, 'ids' | 'byId' | 'current'>): RunFinishedEvent[] {
     if (sessions.current !== this.currentSessionId) {
       this.currentSessionId = sessions.current
       this.pendingDoneSessionId = undefined
@@ -301,11 +298,6 @@ export function readResponseSummary(source: SessionEventSourceLike | undefined):
     runKey = undefined
   }
   return { text: latest.trim(), messageSeq }
-}
-
-/** Text-only view of {@link readResponseSummary}. */
-export function responseTextFromEventSource(source: SessionEventSourceLike | undefined): string {
-  return readResponseSummary(source).text
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

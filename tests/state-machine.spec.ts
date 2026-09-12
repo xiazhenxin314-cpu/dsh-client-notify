@@ -6,7 +6,6 @@ import {
   pendingInteractionLabel,
   PendingInteractionTracker,
   readResponseSummary,
-  responseTextFromEventSource,
   RunningTracker,
   truncatePreview,
   type SessionListView,
@@ -29,20 +28,19 @@ describe('RunningTracker', () => {
     const tracker = new RunningTracker()
     expect(tracker.update(
       { ids: ['a'], byId: { a: { id: 'a', running: false } }, current: 'a' },
-      undefined,
     )).toEqual([])
   })
 
   it('emits exactly one event per ordinary-session run and re-arms', () => {
     const tracker = new RunningTracker()
     const summary = (running: boolean) => ({ id: 'a', displayTitle: 'Alpha', running })
-    expect(tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)).toEqual([])
-    expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)).toEqual([
+    expect(tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' })).toEqual([])
+    expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' })).toEqual([
       { sessionId: 'a', displayTitle: 'Alpha', sequence: 1 },
     ])
-    expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)).toEqual([])
-    expect(tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)).toEqual([])
-    expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)).toEqual([
+    expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' })).toEqual([])
+    expect(tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' })).toEqual([])
+    expect(tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' })).toEqual([
       { sessionId: 'a', displayTitle: 'Alpha', sequence: 2 },
     ])
   })
@@ -50,10 +48,10 @@ describe('RunningTracker', () => {
   it('assigns a new completion sequence to each completed run', () => {
     const tracker = new RunningTracker()
     const summary = (running: boolean) => ({ id: 'a', displayTitle: 'Alpha', running })
-    tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)
-    const first = tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)
-    tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' }, undefined)
-    const second = tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' }, undefined)
+    tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' })
+    const first = tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' })
+    tracker.update({ ids: ['a'], byId: { a: summary(true) }, current: 'a' })
+    const second = tracker.update({ ids: ['a'], byId: { a: summary(false) }, current: 'a' })
     expect(first[0]?.sequence).toBe(1)
     expect(second[0]?.sequence).toBe(2)
     expect(first[0]?.sequence).not.toBe(second[0]?.sequence)
@@ -61,18 +59,17 @@ describe('RunningTracker', () => {
 
   it('excludes subagent completion events', () => {
     const tracker = new RunningTracker()
-    tracker.update({ ids: ['child'], byId: { child: { id: 'child', origin: 'subagent', running: true } }, current: 'child' }, undefined)
+    tracker.update({ ids: ['child'], byId: { child: { id: 'child', origin: 'subagent', running: true } }, current: 'child' })
     expect(tracker.update(
       { ids: ['child'], byId: { child: { id: 'child', origin: 'subagent', running: false } }, current: 'child' },
-      undefined,
     )).toEqual([])
     expect(tracker.doneSessionId).toBeUndefined()
   })
 
   it('keeps current completion done until user interaction', () => {
     const tracker = new RunningTracker()
-    tracker.update({ ids: ['a'], byId: { a: { id: 'a', running: true } }, current: 'a' }, undefined)
-    tracker.update({ ids: ['a'], byId: { a: { id: 'a', running: false } }, current: 'a' }, undefined)
+    tracker.update({ ids: ['a'], byId: { a: { id: 'a', running: true } }, current: 'a' })
+    tracker.update({ ids: ['a'], byId: { a: { id: 'a', running: false } }, current: 'a' })
     expect(tracker.doneSessionId).toBe('a')
     expect(tracker.clearDone()).toBe(true)
     expect(tracker.clearDone()).toBe(false)
@@ -83,14 +80,14 @@ describe('RunningTracker', () => {
     const tracker = new RunningTracker()
     tracker.update({ ids: ['a', 'b'], byId: {
       a: { id: 'a', running: true }, b: { id: 'b', running: false },
-    }, current: 'a' }, undefined)
+    }, current: 'a' })
     tracker.update({ ids: ['a', 'b'], byId: {
       a: { id: 'a', running: false }, b: { id: 'b', running: false },
-    }, current: 'a' }, undefined)
+    }, current: 'a' })
     expect(tracker.doneSessionId).toBe('a')
     tracker.update({ ids: ['a', 'b'], byId: {
       a: { id: 'a', running: false }, b: { id: 'b', running: false },
-    }, current: 'b' }, undefined)
+    }, current: 'b' })
     expect(tracker.doneSessionId).toBeUndefined()
   })
 })
@@ -186,30 +183,6 @@ describe('truncatePreview', () => {
   })
 })
 
-describe('responseTextFromEventSource', () => {
-  it('reads the latest assistant text and ignores reasoning/chunk entries', () => {
-    const source = {
-      getSnapshot: () => ({ entries: [
-        { type: 'chunks', event: { type: 'chunkrow/assistant' } },
-        { type: 'event', event: {
-          type: 'assistant/message',
-          data: { message: { content: [
-            { type: 'reasoning', text: 'hidden' },
-            { type: 'text', text: ' first' },
-            { type: 'text', text: ' response ' },
-          ] } },
-        } },
-      ] }),
-    }
-    expect(responseTextFromEventSource(source)).toBe('first response')
-  })
-
-  it('degrades safely when the event source is absent or malformed', () => {
-    expect(responseTextFromEventSource(undefined)).toBe('')
-    expect(responseTextFromEventSource({ getSnapshot: () => ({ entries: null as unknown as readonly unknown[] }) })).toBe('')
-  })
-})
-
 describe('readResponseSummary', () => {
   const messageEvent = (seq: number, text: string) => ({
     type: 'event',
@@ -237,6 +210,23 @@ describe('readResponseSummary', () => {
       getSnapshot: () => ({ entries: [messageEvent(5, 'earlier'), messageEvent(9, ' final ')] }),
     }
     expect(readResponseSummary(source)).toEqual({ text: 'final', messageSeq: 9 })
+  })
+
+  it('reads the latest assistant text and ignores reasoning/chunk entries', () => {
+    const source = {
+      getSnapshot: () => ({ entries: [
+        { type: 'chunks', event: { type: 'chunkrow/assistant' } },
+        { type: 'event', event: {
+          type: 'assistant/message',
+          data: { message: { content: [
+            { type: 'reasoning', text: 'hidden' },
+            { type: 'text', text: ' first' },
+            { type: 'text', text: ' response ' },
+          ] } },
+        } },
+      ] }),
+    }
+    expect(readResponseSummary(source).text).toBe('first response')
   })
 
   it('reconstructs packed chunkrow/text-chunks rows for the summary', () => {
@@ -296,6 +286,9 @@ describe('readResponseSummary', () => {
     expect(readResponseSummary({ getSnapshot: () => ({}) })).toEqual({ text: '', messageSeq: undefined })
     expect(readResponseSummary({
       getSnapshot: () => ({ entries: ['noise', null, { type: 'event' }] as readonly unknown[] }),
+    })).toEqual({ text: '', messageSeq: undefined })
+    expect(readResponseSummary({
+      getSnapshot: () => ({ entries: null as unknown as readonly unknown[] }),
     })).toEqual({ text: '', messageSeq: undefined })
   })
 })
