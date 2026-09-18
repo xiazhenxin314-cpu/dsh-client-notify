@@ -21,6 +21,7 @@ import {
 import {
   CompletionDeduplicator,
   deriveFaviconState,
+  mainViewSessionOf,
   pendingInteractionLabel,
   PendingInteractionTracker,
   readResponseSummary,
@@ -50,8 +51,14 @@ interface PendingMapLike {
   subscribe(listener: () => void): () => void
 }
 
+/** ALPHA_5 C13: the unified ui-session status map (same observable protocol). */
+interface StatusMapLike {
+  getSnapshot(): ReadonlyMap<string, unknown>
+  subscribe(listener: () => void): () => void
+}
+
 interface UiSessionLike {
-  pendingInteractions?: PendingMapLike
+  sessionStatus?: StatusMapLike
 }
 
 function silentPendingMap(): PendingMapLike {
@@ -85,15 +92,40 @@ function pendingSnapshotOf(pending: PendingMapLike): ReadonlyMap<string, unknown
 }
 
 /**
- * Read the injected ui-session pending map. The narrow fallback keeps a
- * malformed/legacy assembly from taking down the page, while the hard
- * `uiSession` dependency above prevents the normal startup race that used to
- * permanently bind this plugin to an empty silent map.
+ * ALPHA_5 C13 (official 2026-09-15-client-session-references): 0.1.6-alpha.2
+ * folded the `uiSession.pendingInteractions` observable into the unified
+ * `sessionStatus` source. Project each status entry back to its pending
+ * interaction so downstream trackers keep reading a sessionId → pending map;
+ * entries without a pending interaction are dropped (absence means none),
+ * preserving the old observable's semantics.
+ */
+function projectPendingMap(status: StatusMapLike): PendingMapLike {
+  return {
+    getSnapshot: () => {
+      const projected = new Map<string, unknown>()
+      for (const [sessionId, entry] of pendingSnapshotOf(status)) {
+        if (entry === null || typeof entry !== 'object') continue
+        const interaction = (entry as { pendingInteraction?: unknown }).pendingInteraction
+        if (interaction !== undefined && interaction !== null) projected.set(sessionId, interaction)
+      }
+      return projected
+    },
+    subscribe: (listener) => status.subscribe(listener),
+  }
+}
+
+/**
+ * Read the injected ui-session pending map (ALPHA_5 C13: projected from the
+ * unified `sessionStatus` source). The narrow fallback keeps a malformed or
+ * unready assembly from taking down the page, while the hard `uiSession`
+ * dependency above prevents the normal startup race that used to permanently
+ * bind this plugin to an empty silent map.
  */
 function pendingMapOf(ctx: ClientContext): PendingMapLike {
   try {
     const uiSession = (ctx as unknown as { uiSession?: UiSessionLike }).uiSession
-    return uiSession?.pendingInteractions ?? silentPendingMap()
+    const status = uiSession?.sessionStatus
+    return status === undefined ? silentPendingMap() : projectPendingMap(status)
   } catch {
     return silentPendingMap()
   }
@@ -113,9 +145,12 @@ export function apply(ctx: ClientContext): void {
     const pending = pendingMapOf(ctx)
     const pendingCompletion = new Map<string, ReturnType<typeof setTimeout>>()
 
-    const snapshot = (): SessionListView => (
-      ctx.sessions.list.getSnapshot() as unknown as SessionListView
-    )
+    const snapshot = (): SessionListView => {
+      const view = ctx.sessions.list.getSnapshot() as unknown as SessionListView
+      // ALPHA_5 C13: 0.1.6-alpha.2 dropped `current` from the runtime snapshot;
+      // the main-view session is derived from the row ownership counts instead.
+      return { ...view, current: mainViewSessionOf(view) }
+    }
 
     const notifyCompletion = (
       sessionId: string,

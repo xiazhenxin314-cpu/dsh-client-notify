@@ -3,6 +3,7 @@ import { inject } from '../src/client/index.ts'
 import {
   CompletionDeduplicator,
   deriveFaviconState,
+  mainViewSessionOf,
   pendingInteractionLabel,
   PendingInteractionTracker,
   readResponseSummary,
@@ -89,6 +90,30 @@ describe('RunningTracker', () => {
       a: { id: 'a', running: false }, b: { id: 'b', running: false },
     }, current: 'b' })
     expect(tracker.doneSessionId).toBeUndefined()
+  })
+})
+
+describe('mainViewSessionOf', () => {
+  it('derives the current session from the first positive mainView row', () => {
+    expect(mainViewSessionOf({ byId: {
+      a: { id: 'a', retainedBy: { gateway: 2 } },
+      b: { id: 'b', retainedBy: { mainView: 1 } },
+    } })).toBe('b')
+  })
+
+  it('ignores zero, missing, and empty ownership counts', () => {
+    expect(mainViewSessionOf({ byId: {
+      a: { id: 'a', retainedBy: { mainView: 0 } },
+      b: { id: 'b' },
+      c: { id: 'c', retainedBy: {} },
+    } })).toBeUndefined()
+  })
+
+  it('prefers the earliest row when several claim mainView', () => {
+    expect(mainViewSessionOf({ byId: {
+      a: { id: 'a', retainedBy: { mainView: 1 } },
+      b: { id: 'b', retainedBy: { mainView: 2 } },
+    } })).toBe('a')
   })
 })
 

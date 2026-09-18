@@ -13,6 +13,8 @@ export interface SessionSummaryLike {
   readonly displayTitle?: string
   readonly running?: boolean
   readonly origin?: string
+  /** ALPHA_5 C13: per-source ownership counts; positive `mainView` marks the main-area session. */
+  readonly retainedBy?: Readonly<Record<string, number | undefined>>
 }
 
 /** Minimal session-list snapshot consumed by the state machine. */
@@ -20,6 +22,21 @@ export interface SessionListView {
   readonly ids: readonly string[]
   readonly byId: Readonly<Record<string, SessionSummaryLike>>
   readonly current: string | undefined
+}
+
+/**
+ * ALPHA_5 C13 (official 2026-09-15-client-session-references): 0.1.6-alpha.2
+ * removed `SessionListState.current`; main-view occupation is a row's positive
+ * `retainedBy.mainView` count. Mirrors the official ui-session selection: the
+ * first byId row in insertion order whose mainView count is positive.
+ */
+export function mainViewSessionOf(
+  sessions: Pick<SessionListView, 'byId'>,
+): string | undefined {
+  for (const summary of Object.values(sessions.byId)) {
+    if ((summary.retainedBy?.mainView ?? 0) > 0) return summary.id
+  }
+  return undefined
 }
 
 /** A session event-window source as exposed by SessionBinding at runtime. */
