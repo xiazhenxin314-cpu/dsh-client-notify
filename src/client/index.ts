@@ -12,7 +12,11 @@
  * independently of the devDependency type build (pitfall: "types lie"), so
  * every optional surface degrades silently instead of throwing.
  */
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context } from '@deepseek-ai/cordis'
+// Augment ctx.sessions: the client Session object layer (list/binding/eventSource).
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+// Augment ctx.uiSession: the unified per-session status map (pendingInteraction).
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import { installFavicon } from './favicon.ts'
 import {
   armPermissionPreRequest,
@@ -72,7 +76,7 @@ interface BindingLike {
   }
 }
 
-function eventSourceOf(ctx: ClientContext, sessionId: string): BindingLike['eventSource'] {
+function eventSourceOf(ctx: Context, sessionId: string): BindingLike['eventSource'] {
   try {
     const sessions = ctx.sessions as unknown as {
       binding?: (id: string) => BindingLike | undefined
@@ -121,7 +125,7 @@ function projectPendingMap(status: StatusMapLike): PendingMapLike {
  * dependency above prevents the normal startup race that used to permanently
  * bind this plugin to an empty silent map.
  */
-function pendingMapOf(ctx: ClientContext): PendingMapLike {
+function pendingMapOf(ctx: Context): PendingMapLike {
   try {
     const uiSession = (ctx as unknown as { uiSession?: UiSessionLike }).uiSession
     const status = uiSession?.sessionStatus
@@ -135,7 +139,7 @@ function pendingMapOf(ctx: ClientContext): PendingMapLike {
  * Client plugin body: subscribe to public session signals, publish completion
  * notifications, and reconcile the current-session favicon.
  */
-export function apply(ctx: ClientContext): void {
+export function apply(ctx: Context): void {
   ctx.effect(() => {
     const favicon = installFavicon()
     const offPreRequest = armPermissionPreRequest()
