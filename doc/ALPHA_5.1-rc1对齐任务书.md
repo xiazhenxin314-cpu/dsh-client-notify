@@ -41,3 +41,11 @@ R1 只改 `package.json`（version 0.1.1→0.2.0、devDeps、peers、`dsh.client
 | A2 | 门禁 | typecheck/test/build 全 exit 0 | PASS（0/0/0，32 用例全过） |
 | A3 | 语义 | 状态机/通知/favicon 逻辑零改动（diff 审查） | PASS（src 仅 index.ts 类型行） |
 | A4 | 实机 | lab 挂载 + 页面无错 + favicon 状态目视（**总控**，执行者标 NOT VERIFIED） | NOT VERIFIED |
+
+
+### A4 实机验证记录（2026-09-24，总控）
+
+- **场**：隔离 lab `~/.dsh-rc1-lab`（bundles 追加本插件，dump-config 行唯一），rc.1、端口 3090；boot 全树 apply 通过。
+- **装载证**：页面 `window.__DSH_BOOT__` 图含 `dsh-client-notify` 条目，页面渲染无错。
+- **favicon/通知激励 = NOT VERIFIED**：需真实会话运行/完成/待操作边沿，lab 无 LLM；状态机 32/32 单测覆盖，实机激励留正式挂载窗口。
+- **收尾**：lab 进程已停。
